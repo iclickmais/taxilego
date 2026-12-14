@@ -54,16 +54,12 @@ jobs:
           security cms -D -i "$PROFILE_PATH" > "$RUNNER_TEMP/profile.plist"
           UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$RUNNER_TEMP/profile.plist")
           echo "::notice::Profile UUID: $UUID"
-          /usr/libexec/PlistBuddy -c "Print :Name" "$RUNNER_TEMP/profile.plist"
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp "$PROFILE_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
-          rm -f ~/Library/MobileDevice/Provisioning\ Profiles/profile.mobileprovision
-          ls ~/Library/MobileDevice/Provisioning\ Profiles/
 
       - name: Archive
         run: |
           cd ios/App
-          ls -la
           if [ -d App.xcworkspace ]; then TARGET="-workspace App.xcworkspace"; else TARGET="-project App.xcodeproj"; fi
           echo "::notice::A usar: $TARGET"
           xcodebuild -resolvePackageDependencies $TARGET -scheme "$SCHEME" || true
@@ -80,7 +76,7 @@ jobs:
             PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" 2>&1 | tee "$RUNNER_TEMP/archive.log"
           CODE=${PIPESTATUS[0]}
           if [ $CODE -ne 0 ]; then
-            tail -n 25 "$RUNNER_TEMP/archive.log" | while IFS= read -r line; do echo "::error::$line"; done
+            grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/archive.log" | tail -n 10 | while IFS= read -r line; do echo "::error::$line"; done
             exit $CODE
           fi
 
