@@ -1,5 +1,9 @@
 {
   "appId": "co.median.ios.bndxoak",
   "appName": "LegoTaxi Motorista",
-  "webDir": "dist/client"
+  "webDir": "www",
+  "server": {
+    "url": "https://taxilego.lovable.app",
+    "cleartext": false
+  }
 }
