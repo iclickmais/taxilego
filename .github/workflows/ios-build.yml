@@ -1,14 +1,12 @@
 name: Build iOS IPA (Capacitor)
 
-# Compila a app web com Capacitor, assina e envia o IPA para o App Store Connect.
-# Secrets necessarios: BUILD_CERTIFICATE_BASE64, P12_PASSWORD, PROVISIONING_PROFILE_BASE64,
-# KEYCHAIN_PASSWORD, ASC_KEY_ID, ASC_ISSUER_ID, ASC_API_KEY_P8
-
 env:
-  APP_BUNDLE_ID: ao.legotaxi.motorista   # TODO: confirmar bundle id real
+  APP_BUNDLE_ID: co.median.ios.bndxoak
   APP_NAME: LegoTaxi Motorista
+  TEAM_ID: 2KWFNR5VUD
   SCHEME: App
   WEB_DIR: dist/client
+  PROFILE_NAME: LegoTaxi Motorista App Store
 
 on:
   workflow_dispatch:
@@ -30,13 +28,14 @@ jobs:
       - name: Build web app
         run: npx vite build
 
+      - name: Check web output
+        run: ls -la "$WEB_DIR" | head -20 || ls -la dist/
+
       - name: Add Capacitor iOS platform
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/ios
           npx cap add ios || true
           npx cap sync ios
-        env:
-          CAPACITOR_WEB_DIR: ${{ env.WEB_DIR }}
 
       - name: Import signing certificate and profile
         env:
@@ -67,30 +66,22 @@ jobs:
             -configuration Release \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -destination 'generic/platform=iOS' \
-            -allowProvisioningUpdates \
-            PRODUCT_BUNDLE_IDENTIFIER="$APP_BUNDLE_ID"
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PRODUCT_BUNDLE_IDENTIFIER="$APP_BUNDLE_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
 
       - name: Export IPA
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>uploadSymbols</key>
-            <true/>
-          </dict>
-          </plist>
+          cat > "$RUNNER_TEMP/ExportOptions.json" <<'EOF'
+          {"method":"app-store-connect","signingStyle":"manual","provisioningProfiles":{"co.median.ios.bndxoak":"LegoTaxi Motorista App Store"},"uploadSymbols":true}
           EOF
+          plutil -convert xml1 "$RUNNER_TEMP/ExportOptions.json" -o "$RUNNER_TEMP/ExportOptions.plist"
           xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            -allowProvisioningUpdates
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
@@ -105,6 +96,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         run: |
+          if [ -z "$ASC_KEY_ID" ]; then echo "ASC API key not configured - skipping upload"; exit 0; fi
           mkdir -p ~/private_keys
           echo "$ASC_API_KEY_P8" | base64 --decode > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
           IPA=$(ls $RUNNER_TEMP/export/*.ipa | head -1)
