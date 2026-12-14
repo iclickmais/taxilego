@@ -51,45 +51,50 @@ jobs:
           security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db || true
+          security default-keychain -s "$KEYCHAIN_PATH" || true
           security cms -D -i "$PROFILE_PATH" > "$RUNNER_TEMP/profile.plist"
           UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$RUNNER_TEMP/profile.plist")
           echo "::notice::Profile UUID: $UUID"
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp "$PROFILE_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
+          security find-identity -v -p codesigning
 
-      - name: Archive
+      - name: Archive (unsigned)
         run: |
           cd ios/App
           if [ -d App.xcworkspace ]; then TARGET="-workspace App.xcworkspace"; else TARGET="-project App.xcodeproj"; fi
           echo "::notice::A usar: $TARGET"
-          xcodebuild -resolvePackageDependencies $TARGET -scheme "$SCHEME" || true
           set +e
           xcodebuild archive $TARGET \
             -scheme "$SCHEME" \
             -configuration Release \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -destination 'generic/platform=iOS' \
-            DEVELOPMENT_TEAM="$TEAM_ID" \
-            PRODUCT_BUNDLE_IDENTIFIER="$APP_BUNDLE_ID" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" 2>&1 | tee "$RUNNER_TEMP/archive.log"
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee "$RUNNER_TEMP/archive.log"
           CODE=${PIPESTATUS[0]}
           if [ $CODE -ne 0 ]; then
             grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/archive.log" | tail -n 10 | while IFS= read -r line; do echo "::error::$line"; done
             exit $CODE
           fi
 
-      - name: Export IPA
+      - name: Export and sign IPA
         run: |
           cat > "$RUNNER_TEMP/ExportOptions.json" <<'EOF'
           {"method":"app-store-connect","signingStyle":"manual","provisioningProfiles":{"co.median.ios.bndxoak":"LegoTaxi Motorista App Store"},"uploadSymbols":true}
           EOF
           plutil -convert xml1 "$RUNNER_TEMP/ExportOptions.json" -o "$RUNNER_TEMP/ExportOptions.plist"
+          set +e
           xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $RUNNER_TEMP/app-signing.keychain-db" 2>&1 | tee "$RUNNER_TEMP/export.log"
+          CODE=${PIPESTATUS[0]}
+          if [ $CODE -ne 0 ]; then
+            grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/export.log" | tail -n 10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit $CODE
+          fi
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
