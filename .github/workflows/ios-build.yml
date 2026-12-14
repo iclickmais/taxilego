@@ -2,7 +2,6 @@ name: Build iOS IPA (Capacitor)
 
 env:
   APP_BUNDLE_ID: co.median.ios.bndxoak
-  APP_NAME: LegoTaxi Motorista
   TEAM_ID: 2KWFNR5VUD
   SCHEME: App
   PROFILE_NAME: LegoTaxi Motorista App Store
@@ -13,7 +12,7 @@ on:
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -21,24 +20,16 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: Build web app
-        run: npx vite build
-
-      - name: Detect web output
+      - name: Prepare web assets
         run: |
-          find . -maxdepth 4 -name index.html -not -path "./node_modules/*" | head -5
-          ls -la dist 2>/dev/null | head -15 || true
-          ls -la .output 2>/dev/null | head -15 || true
+          mkdir -p www
+          if [ ! -f www/index.html ]; then
+            printf '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LegoTaxi Motorista</title></head><body><p>A carregar a app...</p></body></html>\n' > www/index.html
+          fi
 
       - name: Add Capacitor iOS platform
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/ios
-          WEB=$(dirname "$(find . -maxdepth 4 -name index.html -not -path './node_modules/*' | head -1)")
-          echo "Using web dir: $WEB"
-          node -e "const fs=require('fs');const c=JSON.parse(fs.readFileSync('capacitor.config.json'));c.webDir=process.argv[1];fs.writeFileSync('capacitor.config.json',JSON.stringify(c,null,2))" "$WEB"
+          npm install --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/ios
           npx cap add ios || true
           npx cap sync ios
 
