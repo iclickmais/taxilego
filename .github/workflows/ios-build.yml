@@ -5,7 +5,6 @@ env:
   APP_NAME: LegoTaxi Motorista
   TEAM_ID: 2KWFNR5VUD
   SCHEME: App
-  WEB_DIR: dist/client
   PROFILE_NAME: LegoTaxi Motorista App Store
 
 on:
@@ -28,12 +27,18 @@ jobs:
       - name: Build web app
         run: npx vite build
 
-      - name: Check web output
-        run: ls -la "$WEB_DIR" | head -20 || ls -la dist/
+      - name: Detect web output
+        run: |
+          find . -maxdepth 4 -name index.html -not -path "./node_modules/*" | head -5
+          ls -la dist 2>/dev/null | head -15 || true
+          ls -la .output 2>/dev/null | head -15 || true
 
       - name: Add Capacitor iOS platform
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/ios
+          WEB=$(dirname "$(find . -maxdepth 4 -name index.html -not -path './node_modules/*' | head -1)")
+          echo "Using web dir: $WEB"
+          node -e "const fs=require('fs');const c=JSON.parse(fs.readFileSync('capacitor.config.json'));c.webDir=process.argv[1];fs.writeFileSync('capacitor.config.json',JSON.stringify(c,null,2))" "$WEB"
           npx cap add ios || true
           npx cap sync ios
 
