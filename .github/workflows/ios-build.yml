@@ -84,23 +84,32 @@ jobs:
             exit $CODE
           fi
 
-      - name: Export and sign IPA
+      - name: Sign and package IPA
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.json" <<'EOF'
-          {"method":"app-store-connect","signingStyle":"manual","provisioningProfiles":{"co.median.ios.bndxoak":"LegoTaxi Motorista App Store"},"uploadSymbols":true}
-          EOF
-          plutil -convert xml1 "$RUNNER_TEMP/ExportOptions.json" -o "$RUNNER_TEMP/ExportOptions.plist"
           set +e
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            OTHER_CODE_SIGN_FLAGS="--keychain $RUNNER_TEMP/app-signing.keychain-db" 2>&1 | tee "$RUNNER_TEMP/export.log"
-          CODE=${PIPESTATUS[0]}
-          if [ $CODE -ne 0 ]; then
-            grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/export.log" | tail -n 10 | while IFS= read -r line; do echo "::error::$line"; done
-            exit $CODE
+          PROFILE="$RUNNER_TEMP/profile.mobileprovision"
+          KEYCHAIN="$RUNNER_TEMP/app-signing.keychain-db"
+          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          echo "::notice::App: $APP"
+          if [ -z "$APP" ]; then echo "::error::app not found in archive"; exit 1; fi
+          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist"
+          /usr/libexec/PlistBuddy -c "Print :Entitlements" "$RUNNER_TEMP/profile.plist" > "$RUNNER_TEMP/entitlements.plist" || true
+          cp "$PROFILE" "$APP/embedded.mobileprovision"
+          IDENTITY=$(security find-identity -v -p codesigning | grep -o '"Apple Distribution[^"]*"' | head -1 | tr -d '"')
+          echo "::notice::Identity: $IDENTITY"
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -maxdepth 2 -name "*.framework" -o -maxdepth 2 -name "*.dylib" | while IFS= read -r fw; do
+              codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" "$fw" || true
+            done
           fi
+          codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" --entitlements "$RUNNER_TEMP/entitlements.plist" "$APP"
+          CODE=$?
+          if [ $CODE -ne 0 ]; then echo "::error::codesign failed"; exit $CODE; fi
+          codesign -dvvv "$APP" 2>&1 | head -8
+          rm -rf "$RUNNER_TEMP/export" && mkdir -p "$RUNNER_TEMP/export/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
+          cd "$RUNNER_TEMP/export" && zip -qry LegoTaxi-Motorista.ipa Payload
+          ls -lh "$RUNNER_TEMP/export"
 
       - name: Upload build logs
         if: failure()
