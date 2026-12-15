@@ -4,7 +4,6 @@ env:
   APP_BUNDLE_ID: co.median.ios.bndxoak
   TEAM_ID: 2KWFNR5VUD
   SCHEME: App
-  PROFILE_NAME: LegoTaxi Motorista App Store
 
 on:
   workflow_dispatch:
@@ -39,18 +38,17 @@ jobs:
             exit $CODE
           fi
 
-      - name: Import signing certificate and profile
+      - name: Import signing certificate and API key
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
-          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         run: |
           CERT_PATH=$RUNNER_TEMP/cert.p12
-          PROFILE_PATH=$RUNNER_TEMP/profile.mobileprovision
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
           echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
-          echo -n "$PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
@@ -58,42 +56,41 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db || true
           security default-keychain -s "$KEYCHAIN_PATH" || true
-          security cms -D -i "$PROFILE_PATH" > "$RUNNER_TEMP/profile.plist"
-          UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$RUNNER_TEMP/profile.plist")
-          echo "::notice::Profile UUID: $UUID"
-          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          cp "$PROFILE_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
+          mkdir -p ~/private_keys
+          echo "$ASC_API_KEY_P8" | base64 --decode > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
           security find-identity -v -p codesigning 2>&1 | tee "$RUNNER_TEMP/identity.log"
 
-      - name: Archive (unsigned)
+      - name: Archive (Apple-managed signing)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           cd ios/App
-          if [ -d App.xcworkspace ]; then TARGET="-workspace App.xcworkspace"; else TARGET="-project App.xcodeproj"; fi
-          echo "::notice::A usar: $TARGET"
           set +e
-          xcodebuild archive $TARGET \
+          xcodebuild archive \
+            -workspace App.xcworkspace \
             -scheme "$SCHEME" \
             -configuration Release \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO 2>&1 | tee "$RUNNER_TEMP/archive.log"
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PRODUCT_BUNDLE_IDENTIFIER="$APP_BUNDLE_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/archive.log"
           CODE=${PIPESTATUS[0]}
           if [ $CODE -ne 0 ]; then
-            grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/archive.log" | tail -n 10 | while IFS= read -r line; do echo "::error::$line"; done
+            grep -iE "error|failed|missing|could (not|n't)|No profiles|No signing" "$RUNNER_TEMP/archive.log" | tail -n 10 | while IFS= read -r line; do echo "::error::archive: $line"; done
             exit $CODE
           fi
 
-      - name: Export IPA with Xcode signing
+      - name: Export IPA
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         run: |
-          LOG="$RUNNER_TEMP/export.log"
-          set +e
-          mkdir -p ~/private_keys
-          echo "$ASC_API_KEY_P8" | base64 --decode > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -110,6 +107,7 @@ jobs:
           </dict>
           </plist>
           EOF
+          set +e
           xcodebuild -exportArchive \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
@@ -117,43 +115,12 @@ jobs:
             -allowProvisioningUpdates \
             -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
             -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$LOG"
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/export.log"
           CODE=${PIPESTATUS[0]}
           if [ $CODE -ne 0 ]; then
-            grep -iE "error|failed|missing|could (not|n't)" "$LOG" | tail -n 10 | while IFS= read -r line; do echo "::error::export: $line"; done
-          fi
-          ls -la "$RUNNER_TEMP/export" 2>/dev/null || true
-
-      - name: Fallback sign and package IPA
-        run: |
-          if ls "$RUNNER_TEMP"/export/*.ipa >/dev/null 2>&1; then echo "Xcode export succeeded - skipping manual signing"; exit 0; fi
-          LOG="$RUNNER_TEMP/sign.log"
-          set +e
-          PROFILE="$RUNNER_TEMP/profile.mobileprovision"
-          KEYCHAIN="$RUNNER_TEMP/app-signing.keychain-db"
-          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
-          echo "::notice::App: $APP"
-          if [ -z "$APP" ]; then echo "::error::app not found in archive"; exit 1; fi
-          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist" 2>>"$LOG"
-          plutil -extract Entitlements xml1 -o "$RUNNER_TEMP/entitlements.plist" "$RUNNER_TEMP/profile.plist" 2>>"$LOG" || true
-          cp "$PROFILE" "$APP/embedded.mobileprovision"
-          IDENTITY=$(security find-identity -v -p codesigning | grep -o '"Apple Distribution[^"]*"' | head -1 | tr -d '"')
-          echo "::notice::Identity: $IDENTITY"
-          if [ -d "$APP/Frameworks" ]; then
-            for fw in "$APP/Frameworks"/*; do
-              codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" "$fw" 2>&1 | tee -a "$LOG"
-            done
-          fi
-          codesign -f -v -s "$IDENTITY" --keychain "$KEYCHAIN" --entitlements "$RUNNER_TEMP/entitlements.plist" "$APP" 2>&1 | tee -a "$LOG"
-          CODE=${PIPESTATUS[0]}
-          if [ $CODE -ne 0 ]; then
-            tail -n 8 "$LOG" | while IFS= read -r line; do echo "::error::codesign: $line"; done
+            grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/export.log" | tail -n 10 | while IFS= read -r line; do echo "::error::export: $line"; done
             exit $CODE
           fi
-          rm -rf "$RUNNER_TEMP/export" && mkdir -p "$RUNNER_TEMP/export/Payload"
-          cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
-          cd "$RUNNER_TEMP/export" && zip -qryX LegoTaxi-Motorista.ipa Payload
-          ls -lh "$RUNNER_TEMP/export"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
@@ -168,7 +135,6 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         run: |
-          if [ -z "$ASC_KEY_ID" ]; then echo "ASC API key not configured - skipping upload"; exit 0; fi
           LOG="$RUNNER_TEMP/upload.log"
           mkdir -p ~/private_keys
           echo "$ASC_API_KEY_P8" | base64 --decode > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
