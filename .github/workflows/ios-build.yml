@@ -112,16 +112,8 @@ jobs:
           codesign -dvvv "$APP" 2>&1 | tee -a "$LOG" | head -8
           rm -rf "$RUNNER_TEMP/export" && mkdir -p "$RUNNER_TEMP/export/Payload"
           cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
-          cd "$RUNNER_TEMP/export" && zip -qry LegoTaxi-Motorista.ipa Payload
+          cd "$RUNNER_TEMP/export" && zip -qryX LegoTaxi-Motorista.ipa Payload
           ls -lh "$RUNNER_TEMP/export"
-
-      - name: Upload build logs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: ${{ runner.temp }}/*.log
-          retention-days: 7
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
@@ -149,3 +141,11 @@ jobs:
             grep -iE "error|failed|invalid|missing|not (found|valid)" "$LOG" | tail -n 8 | while IFS= read -r line; do echo "::error::altool: $line"; done
             exit $CODE
           fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/*.log
+          retention-days: 7
