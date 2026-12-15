@@ -84,8 +84,49 @@ jobs:
             exit $CODE
           fi
 
-      - name: Sign and package IPA
+      - name: Export IPA with Xcode signing
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         run: |
+          LOG="$RUNNER_TEMP/export.log"
+          set +e
+          mkdir -p ~/private_keys
+          echo "$ASC_API_KEY_P8" | base64 --decode > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>teamID</key>
+            <string>2KWFNR5VUD</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$LOG"
+          CODE=${PIPESTATUS[0]}
+          if [ $CODE -ne 0 ]; then
+            grep -iE "error|failed|missing|could (not|n't)" "$LOG" | tail -n 10 | while IFS= read -r line; do echo "::error::export: $line"; done
+          fi
+          ls -la "$RUNNER_TEMP/export" 2>/dev/null || true
+
+      - name: Fallback sign and package IPA
+        run: |
+          if ls "$RUNNER_TEMP"/export/*.ipa >/dev/null 2>&1; then echo "Xcode export succeeded - skipping manual signing"; exit 0; fi
           LOG="$RUNNER_TEMP/sign.log"
           set +e
           PROFILE="$RUNNER_TEMP/profile.mobileprovision"
@@ -109,7 +150,6 @@ jobs:
             tail -n 8 "$LOG" | while IFS= read -r line; do echo "::error::codesign: $line"; done
             exit $CODE
           fi
-          codesign -dvvv "$APP" 2>&1 | tee -a "$LOG" | head -8
           rm -rf "$RUNNER_TEMP/export" && mkdir -p "$RUNNER_TEMP/export/Payload"
           cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
           cd "$RUNNER_TEMP/export" && zip -qryX LegoTaxi-Motorista.ipa Payload
