@@ -95,7 +95,6 @@ jobs:
           if [ -z "$APP" ]; then echo "::error::app not found in archive"; exit 1; fi
           security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist" 2>>"$LOG"
           plutil -extract Entitlements xml1 -o "$RUNNER_TEMP/entitlements.plist" "$RUNNER_TEMP/profile.plist" 2>>"$LOG" || true
-          head -5 "$RUNNER_TEMP/entitlements.plist" 2>>"$LOG"
           cp "$PROFILE" "$APP/embedded.mobileprovision"
           IDENTITY=$(security find-identity -v -p codesigning | grep -o '"Apple Distribution[^"]*"' | head -1 | tr -d '"')
           echo "::notice::Identity: $IDENTITY"
@@ -138,8 +137,15 @@ jobs:
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         run: |
           if [ -z "$ASC_KEY_ID" ]; then echo "ASC API key not configured - skipping upload"; exit 0; fi
+          LOG="$RUNNER_TEMP/upload.log"
           mkdir -p ~/private_keys
           echo "$ASC_API_KEY_P8" | base64 --decode > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
           IPA=$(ls $RUNNER_TEMP/export/*.ipa | head -1)
+          set +e
           xcrun altool --upload-app -f "$IPA" -t ios \
-            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --verbose
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --verbose 2>&1 | tee "$LOG"
+          CODE=${PIPESTATUS[0]}
+          if [ $CODE -ne 0 ]; then
+            grep -iE "error|failed|invalid|missing|not (found|valid)" "$LOG" | tail -n 8 | while IFS= read -r line; do echo "::error::altool: $line"; done
+            exit $CODE
+          fi
