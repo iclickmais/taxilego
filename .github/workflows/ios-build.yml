@@ -4,6 +4,7 @@ env:
   APP_BUNDLE_ID: co.median.ios.bndxoak
   TEAM_ID: 2KWFNR5VUD
   SCHEME: App
+  PROFILE_NAME: LegoTaxi Motorista CI
 
 on:
   workflow_dispatch:
@@ -60,6 +61,42 @@ jobs:
           echo "$ASC_API_KEY_P8" | base64 --decode > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
           security find-identity -v -p codesigning 2>&1 | tee "$RUNNER_TEMP/identity.log"
 
+      - name: Fetch provisioning profile from App Store Connect API
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          PROFILE_NAME: LegoTaxi Motorista CI
+        run: |
+          python3 - <<'PY'
+          import json, time, subprocess, base64, os, urllib.request
+          key_id = os.environ['ASC_KEY_ID']; issuer = os.environ['ASC_ISSUER_ID']
+          p8 = os.path.expanduser('~/private_keys/AuthKey_%s.p8' % key_id)
+          def b64url(b): return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+          h = b64url(json.dumps({"alg":"ES256","kid":key_id,"typ":"JWT"}, separators=(',',':')).encode())
+          p = b64url(json.dumps({"iss":issuer,"iat":int(time.time()),"exp":int(time.time())+1200,"aud":"appstoreconnect-v1"}, separators=(',',':')).encode())
+          msg = (h+'.'+p).encode()
+          der = subprocess.run(['openssl','dgst','-sha256','-sign',p8], input=msg, capture_output=True, check=True).stdout
+          i=2; rl=der[i+1]; r=der[i+2:i+2+rl]; i+=2+rl; sl=der[i+1]; s=der[i+2:i+2+sl]
+          r=r.lstrip(b'\x00').rjust(32,b'\x00'); s=s.lstrip(b'\x00').rjust(32,b'\x00')
+          jwt = h+'.'+p+'.'+b64url(r+s)
+          req = urllib.request.Request('https://api.appstoreconnect.apple.com/v1/profiles?limit=200', headers={'Authorization':'Bearer '+jwt})
+          data = json.load(urllib.request.urlopen(req))
+          name = os.environ['PROFILE_NAME']
+          prof = next(x for x in data['data'] if x['attributes']['name'] == name)
+          content = base64.b64decode(prof['attributes']['profileContent'])
+          base = os.path.expanduser('~/Library/MobileDevice/Provisioning Profiles')
+          os.makedirs(base, exist_ok=True)
+          tmp = '/tmp/ci_profile.mobileprovision'
+          open(tmp,'wb').write(content)
+          xml = subprocess.run(['security','cms','-D','-i',tmp], capture_output=True, check=True).stdout
+          open('/tmp/ci_profile.plist','wb').write(xml)
+          uuid = subprocess.run(['/usr/libexec/PlistBuddy','-c','Print :UUID','/tmp/ci_profile.plist'], capture_output=True, check=True).stdout.decode().strip()
+          dest = os.path.join(base, uuid + '.mobileprovision')
+          open(dest,'wb').write(content)
+          print('Installed profile', uuid, len(content), 'bytes')
+          PY
+          ls ~/Library/MobileDevice/Provisioning\ Profiles/
+
       - name: Archive (unsigned)
         run: |
           cd ios/App
@@ -78,41 +115,36 @@ jobs:
             exit $CODE
           fi
 
-      - name: Export IPA (Apple-managed signing)
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      - name: Sign and package IPA
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>teamID</key>
-            <string>2KWFNR5VUD</string>
-            <key>signingStyle</key>
-            <string>automatic</string>
-            <key>uploadSymbols</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
+          LOG="$RUNNER_TEMP/sign.log"
           set +e
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/export.log"
+          PROFILE_PLIST=/tmp/ci_profile.plist
+          KEYCHAIN="$RUNNER_TEMP/app-signing.keychain-db"
+          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          echo "::notice::App: $APP"
+          if [ -z "$APP" ]; then echo "::error::app not found in archive"; exit 1; fi
+          plutil -extract Entitlements xml1 -o "$RUNNER_TEMP/entitlements.plist" "$PROFILE_PLIST" 2>>"$LOG" || true
+          UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$PROFILE_PLIST")
+          cp ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision "$APP/embedded.mobileprovision"
+          IDENTITY=$(security find-identity -v -p codesigning | grep -o '"Apple Distribution[^"]*"' | head -1 | tr -d '"')
+          echo "::notice::Identity: $IDENTITY"
+          if [ -d "$APP/Frameworks" ]; then
+            for fw in "$APP/Frameworks"/*; do
+              codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" "$fw" 2>&1 | tee -a "$LOG"
+            done
+          fi
+          codesign -f -v -s "$IDENTITY" --keychain "$KEYCHAIN" --entitlements "$RUNNER_TEMP/entitlements.plist" "$APP" 2>&1 | tee -a "$LOG"
           CODE=${PIPESTATUS[0]}
           if [ $CODE -ne 0 ]; then
-            grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/export.log" | tail -n 10 | while IFS= read -r line; do echo "::error::export: $line"; done
+            tail -n 8 "$LOG" | while IFS= read -r line; do echo "::error::codesign: $line"; done
             exit $CODE
           fi
+          codesign -dvvv "$APP" 2>&1 | tee -a "$LOG" | head -8
+          rm -rf "$RUNNER_TEMP/export" && mkdir -p "$RUNNER_TEMP/export/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
+          cd "$RUNNER_TEMP/export" && zip -qryX LegoTaxi-Motorista.ipa Payload
+          ls -lh "$RUNNER_TEMP/export"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
