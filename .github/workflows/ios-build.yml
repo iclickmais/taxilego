@@ -86,26 +86,30 @@ jobs:
 
       - name: Sign and package IPA
         run: |
+          LOG="$RUNNER_TEMP/sign.log"
           set +e
           PROFILE="$RUNNER_TEMP/profile.mobileprovision"
           KEYCHAIN="$RUNNER_TEMP/app-signing.keychain-db"
           APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
           echo "::notice::App: $APP"
           if [ -z "$APP" ]; then echo "::error::app not found in archive"; exit 1; fi
-          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist"
-          /usr/libexec/PlistBuddy -c "Print :Entitlements" "$RUNNER_TEMP/profile.plist" > "$RUNNER_TEMP/entitlements.plist" || true
+          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist" 2>>"$LOG"
+          /usr/libexec/PlistBuddy -c "Print :Entitlements" "$RUNNER_TEMP/profile.plist" > "$RUNNER_TEMP/entitlements.plist" 2>>"$LOG" || true
           cp "$PROFILE" "$APP/embedded.mobileprovision"
           IDENTITY=$(security find-identity -v -p codesigning | grep -o '"Apple Distribution[^"]*"' | head -1 | tr -d '"')
           echo "::notice::Identity: $IDENTITY"
           if [ -d "$APP/Frameworks" ]; then
-            find "$APP/Frameworks" -maxdepth 2 -name "*.framework" -o -maxdepth 2 -name "*.dylib" | while IFS= read -r fw; do
-              codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" "$fw" || true
+            for fw in "$APP/Frameworks"/*; do
+              codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" "$fw" 2>&1 | tee -a "$LOG"
             done
           fi
-          codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" --entitlements "$RUNNER_TEMP/entitlements.plist" "$APP"
-          CODE=$?
-          if [ $CODE -ne 0 ]; then echo "::error::codesign failed"; exit $CODE; fi
-          codesign -dvvv "$APP" 2>&1 | head -8
+          codesign -f -v -s "$IDENTITY" --keychain "$KEYCHAIN" --entitlements "$RUNNER_TEMP/entitlements.plist" "$APP" 2>&1 | tee -a "$LOG"
+          CODE=${PIPESTATUS[0]}
+          if [ $CODE -ne 0 ]; then
+            tail -n 8 "$LOG" | while IFS= read -r line; do echo "::error::codesign: $line"; done
+            exit $CODE
+          fi
+          codesign -dvvv "$APP" 2>&1 | tee -a "$LOG" | head -8
           rm -rf "$RUNNER_TEMP/export" && mkdir -p "$RUNNER_TEMP/export/Payload"
           cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
           cd "$RUNNER_TEMP/export" && zip -qry LegoTaxi-Motorista.ipa Payload
