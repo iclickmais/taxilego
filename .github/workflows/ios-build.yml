@@ -94,7 +94,8 @@ jobs:
           echo "::notice::App: $APP"
           if [ -z "$APP" ]; then echo "::error::app not found in archive"; exit 1; fi
           security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist" 2>>"$LOG"
-          /usr/libexec/PlistBuddy -c "Print :Entitlements" "$RUNNER_TEMP/profile.plist" > "$RUNNER_TEMP/entitlements.plist" 2>>"$LOG" || true
+          plutil -extract Entitlements xml1 -o "$RUNNER_TEMP/entitlements.plist" "$RUNNER_TEMP/profile.plist" 2>>"$LOG" || true
+          head -5 "$RUNNER_TEMP/entitlements.plist" 2>>"$LOG"
           cp "$PROFILE" "$APP/embedded.mobileprovision"
           IDENTITY=$(security find-identity -v -p codesigning | grep -o '"Apple Distribution[^"]*"' | head -1 | tr -d '"')
           echo "::notice::Identity: $IDENTITY"
