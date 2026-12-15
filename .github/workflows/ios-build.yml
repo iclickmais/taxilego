@@ -29,9 +29,15 @@ jobs:
 
       - name: Add Capacitor iOS platform
         run: |
-          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/ios@7
-          npx cap add ios || true
-          npx cap sync ios
+          set +e
+          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/ios@7 2>&1 | tee "$RUNNER_TEMP/cap.log"
+          npx cap add ios 2>&1 | tee -a "$RUNNER_TEMP/cap.log" || true
+          npx cap sync ios 2>&1 | tee -a "$RUNNER_TEMP/cap.log"
+          CODE=${PIPESTATUS[0]}
+          if [ $CODE -ne 0 ]; then
+            grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/cap.log" | tail -n 10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit $CODE
+          fi
 
       - name: Import signing certificate and profile
         env:
@@ -57,7 +63,7 @@ jobs:
           echo "::notice::Profile UUID: $UUID"
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp "$PROFILE_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
-          security find-identity -v -p codesigning
+          security find-identity -v -p codesigning 2>&1 | tee "$RUNNER_TEMP/identity.log"
 
       - name: Archive (unsigned)
         run: |
@@ -95,6 +101,14 @@ jobs:
             grep -iE "error|failed|missing|could (not|n't)" "$RUNNER_TEMP/export.log" | tail -n 10 | while IFS= read -r line; do echo "::error::$line"; done
             exit $CODE
           fi
+
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/*.log
+          retention-days: 7
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
